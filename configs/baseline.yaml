@@ -1,0 +1,19 @@
+project: construction-ppe-detection
+dataset: construction-ppe
+models:
+  - yolo11n
+  - yolo11s
+  - yolo11m
+train:
+  epochs: 50
+  imgsz: 640
+  batch: 16
+  patience: 50
+  seed: 42
+  device: 0
+  verbose: true
+metrics:
+  - map50
+  - map50-95
+  - precision
+  - recall
