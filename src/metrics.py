@@ -81,9 +81,9 @@ def compute_map(predictions, ground_truths, num_classes=11, iou_threshold=0.5):
 
             gt_boxes = torch.stack(cls_gts[img_id])
             ious = compute_iou(pred_box.unsqueeze(0), gt_boxes)
-            max_iou, max_idx = ious.max(dim=1)
-            max_iou = max_iou.item()
-            max_idx = max_idx.item()
+            max_iou_val, max_iou_idx = ious.max(dim=0)
+            max_iou = max_iou_val.item()
+            max_idx = max_iou_idx.item()
 
             if max_iou >= iou_threshold and max_idx not in detected[img_id]:
                 tp[i] = 1
@@ -138,7 +138,7 @@ def compute_precision_recall(
                     continue
                 gt_boxes = torch.stack(cls_gts[b])
                 ious = compute_iou(pred_box.unsqueeze(0), gt_boxes)
-                max_iou, max_idx = ious.max(dim=1)
+                max_iou, max_idx = ious.max(dim=0)
                 if (
                     max_iou.item() >= iou_threshold
                     and max_idx.item() not in detected[b]

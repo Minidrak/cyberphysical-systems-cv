@@ -41,8 +41,8 @@ class YOLOLoss(nn.Module):
         all_indices, all_offsets, all_tcls = self._build_targets(targets, img_size)
 
         for s_idx, pred in enumerate(predictions):
-            stride = self.strides[s_idx]
-            anchor = self.anchors[s_idx]
+            stride = self.strides[s_idx].to(pred.device)
+            anchor = self.anchors[s_idx].to(pred.device)
             na = anchor.shape[0]
             grid_size = img_size // int(stride.item())
 
@@ -118,11 +118,13 @@ class YOLOLoss(nn.Module):
                 for k in range(tcls.shape[0]):
                     cls_target[b_idx[k], a_idx[k], gy_idx[k], gx_idx[k], tcls[k]] = 1.0
 
+            pos_mask = obj_target > 0.5
+            n_pos = max(pos_mask.sum().item(), 1.0)
+            n_neg = max((~pos_mask).sum().item(), 1.0)
+            bce_all = self.bce(pred_obj, obj_target)
             loss_obj += (
-                self.bce(pred_obj, obj_target).sum()
-                / max(obj_target.sum(), 1.0)
-                * self.obj_gain
-            )
+                bce_all[pos_mask].sum() / n_pos + bce_all[~pos_mask].sum() / n_neg
+            ) * self.obj_gain
 
             mask = obj_target.bool().expand_as(cls_target)
             if mask.any():

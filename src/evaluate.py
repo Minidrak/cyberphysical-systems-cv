@@ -66,6 +66,8 @@ def compare_results(results_dict, metric_keys=None):
 
 
 def plot_comparison(df, metrics=None, title="Model Comparison"):
+    if "Model" not in df.columns:
+        df = df.reset_index().rename(columns={"index": "Model"})
     if metrics is None:
         metrics = [c for c in df.columns if c != "Model" and not c.startswith("AP_")]
 

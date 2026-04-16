@@ -60,8 +60,11 @@ class CustomDataset(Dataset):
                     brightness=0.4, contrast=0.4, saturation=0.7, hue=0.02, p=0.5
                 ),
                 A.RandomRotate90(p=0.1),
-                A.ShiftScaleRotate(
-                    shift_limit=0.1, scale_limit=0.3, rotate_limit=5, p=0.3
+                A.Affine(
+                    translate_percent={"x": (-0.1, 0.1), "y": (-0.1, 0.1)},
+                    scale=(0.7, 1.3),
+                    rotate=(-5, 5),
+                    p=0.3,
                 ),
                 A.Mosaic(p=0.0),
             ],
@@ -101,12 +104,31 @@ class CustomDataset(Dataset):
                         class_labels.append(cls_id)
 
         if self.aug_pipeline and len(bboxes) > 0:
-            transformed = self.aug_pipeline(
-                image=img, bboxes=bboxes, class_labels=class_labels
-            )
-            img = transformed["image"]
-            bboxes = transformed["bboxes"]
-            class_labels = transformed["class_labels"]
+            valid_bboxes = []
+            valid_labels = []
+            for i, (cx, cy, bw, bh) in enumerate(bboxes):
+                x1 = cx - bw / 2
+                y1 = cy - bh / 2
+                x2 = cx + bw / 2
+                y2 = cy + bh / 2
+                x1 = max(0.0, min(1.0, x1))
+                y1 = max(0.0, min(1.0, y1))
+                x2 = max(0.0, min(1.0, x2))
+                y2 = max(0.0, min(1.0, y2))
+                if x2 - x1 > 0.001 and y2 - y1 > 0.001:
+                    valid_bboxes.append(
+                        [(x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1]
+                    )
+                    valid_labels.append(class_labels[i])
+            if len(valid_bboxes) > 0:
+                transformed = self.aug_pipeline(
+                    image=img, bboxes=valid_bboxes, class_labels=valid_labels
+                )
+                img = transformed["image"]
+                bboxes = transformed["bboxes"]
+                class_labels = transformed["class_labels"]
+            else:
+                bboxes = []
 
         scale_x = self.img_size / w
         scale_y = self.img_size / h
@@ -154,6 +176,9 @@ def get_transforms(train=True):
 
 
 def build_targets(targets, anchors, strides, img_size):
+    device = targets.device
+    anchors = anchors.to(device)
+
     bs = int(targets[:, 0].max().item()) + 1 if targets.numel() > 0 else 1
     num_scales = len(strides)
     num_anchors = anchors.shape[1]
@@ -173,8 +198,9 @@ def build_targets(targets, anchors, strides, img_size):
         bw = targets[:, 4]
         bh = targets[:, 5]
 
-        gx = (cx / stride).long().clamp(0, grid_size - 1)
-        gy = (cy / stride).long().clamp(0, grid_size - 1)
+        stride_t = torch.tensor(stride, dtype=torch.float32, device=device)
+        gx = (cx / stride_t).long().clamp(0, grid_size - 1)
+        gy = (cy / stride_t).long().clamp(0, grid_size - 1)
 
         gt_box_wh = torch.stack([bw, bh], dim=1)
         anchor_wh = anchor_vec.unsqueeze(0).repeat(gt_box_wh.shape[0], 1, 1)
@@ -214,23 +240,32 @@ def build_targets(targets, anchors, strides, img_size):
                 abh = bbh[amask]
                 acls = ccls[amask]
 
-                off_x = acx / stride - ax.float()
-                off_y = acy / stride - ay.float()
+                off_x = acx / stride_t - ax.float()
+                off_y = acy / stride_t - ay.float()
                 off_w = torch.log(abw / (anchor_vec[a, 0] + 1e-8) + 1e-8)
                 off_h = torch.log(abh / (anchor_vec[a, 1] + 1e-8) + 1e-8)
 
                 for k in range(ax.shape[0]):
-                    s_indices.append([b, a, ay[k], ax[k]])
-                    s_offsets.append([off_x[k], off_y[k], off_w[k], off_h[k]])
-                    s_tcls.append(acls[k])
+                    s_indices.append([b, a, ay[k].item(), ax[k].item()])
+                    s_offsets.append(
+                        [
+                            off_x[k].item(),
+                            off_y[k].item(),
+                            off_w[k].item(),
+                            off_h[k].item(),
+                        ]
+                    )
+                    s_tcls.append(acls[k].item())
 
         if len(s_indices) > 0:
-            all_indices.append(torch.tensor(s_indices, dtype=torch.long))
-            all_offsets.append(torch.tensor(s_offsets, dtype=torch.float32))
-            all_tcls.append(torch.tensor(s_tcls, dtype=torch.long))
+            all_indices.append(torch.tensor(s_indices, dtype=torch.long, device=device))
+            all_offsets.append(
+                torch.tensor(s_offsets, dtype=torch.float32, device=device)
+            )
+            all_tcls.append(torch.tensor(s_tcls, dtype=torch.long, device=device))
         else:
-            all_indices.append(torch.zeros((0, 4), dtype=torch.long))
-            all_offsets.append(torch.zeros((0, 4), dtype=torch.float32))
-            all_tcls.append(torch.zeros((0,), dtype=torch.long))
+            all_indices.append(torch.zeros((0, 4), dtype=torch.long, device=device))
+            all_offsets.append(torch.zeros((0, 4), dtype=torch.float32, device=device))
+            all_tcls.append(torch.zeros((0,), dtype=torch.long, device=device))
 
     return all_indices, all_offsets, all_tcls

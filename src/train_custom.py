@@ -55,7 +55,14 @@ def train_one_epoch(
 
 
 def validate(
-    model, dataloader, criterion, device, img_size=640, num_classes=11, conf_thresh=0.05
+    model,
+    dataloader,
+    criterion,
+    device,
+    img_size=640,
+    num_classes=11,
+    conf_thresh=0.25,
+    compute_map50_95=False,
 ):
     model.eval()
     total_loss = 0.0
@@ -83,16 +90,44 @@ def validate(
                 gt = targets[mask]
                 if gt.numel() > 0:
                     gt_cls = gt[:, 1].long().unsqueeze(1)
-                    gt_bbox = gt[:, 2:6]
-                    all_gts.append(torch.cat([gt_cls.float(), gt_bbox], dim=1))
+                    cx, cy, bw, bh = gt[:, 2], gt[:, 3], gt[:, 4], gt[:, 5]
+                    x1 = (cx - bw / 2).unsqueeze(1)
+                    y1 = (cy - bh / 2).unsqueeze(1)
+                    x2 = (cx + bw / 2).unsqueeze(1)
+                    y2 = (cy + bh / 2).unsqueeze(1)
+                    gt_xyxy = torch.cat([x1, y1, x2, y2], dim=1)
+                    all_gts.append(torch.cat([gt_cls.float(), gt_xyxy], dim=1))
                 else:
                     all_gts.append(torch.zeros((0, 5), device=device))
 
     avg_loss = total_loss / max(num_batches, 1)
 
+    n_pred_imgs = sum(1 for p in all_preds if p.numel() > 0)
+    total_pred_boxes = sum(p.shape[0] for p in all_preds if p.numel() > 0)
+    total_gt_boxes = sum(g.shape[0] for g in all_gts if g.numel() > 0)
+    if total_pred_boxes > 0:
+        all_pred_cat = torch.cat([p for p in all_preds if p.numel() > 0], dim=0)
+        print(
+            f"  [DEBUG] preds: {total_pred_boxes} boxes in {n_pred_imgs}/{len(all_preds)} imgs, "
+            f"score=[{all_pred_cat[:, 4].min():.3f},{all_pred_cat[:, 4].max():.3f}], "
+            f"cls={all_pred_cat[:, 5].unique().tolist()}"
+        )
+        print(f"  [DEBUG] pred xyxy sample: {all_pred_cat[:3, :4].tolist()}")
+    else:
+        print(f"  [DEBUG] 0 predictions pass conf_thresh={conf_thresh}")
+    if total_gt_boxes > 0:
+        all_gt_cat = torch.cat([g for g in all_gts if g.numel() > 0], dim=0)
+        print(
+            f"  [DEBUG] gts: {total_gt_boxes} boxes, cls={all_gt_cat[:, 0].unique().tolist()}"
+        )
+        print(f"  [DEBUG] gt xyxy sample: {all_gt_cat[:3, 1:].tolist()}")
+
     if len(all_preds) == len(all_gts) and len(all_preds) > 0:
         map50, ap_per_class = compute_map(all_preds, all_gts, num_classes, 0.5)
-        map_50_95 = compute_map_range(all_preds, all_gts, num_classes)
+        if compute_map50_95:
+            map_50_95 = compute_map_range(all_preds, all_gts, num_classes)
+        else:
+            map_50_95 = 0.0
         precision, recall = compute_precision_recall(
             all_preds, all_gts, num_classes, 0.5
         )

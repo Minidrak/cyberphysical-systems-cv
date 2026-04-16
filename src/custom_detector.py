@@ -38,7 +38,7 @@ class CSPBlock(nn.Module):
         self.conv1 = ConvBlock(out_ch, half, kernel_size=1, stride=1, padding=0)
         self.resblocks = nn.Sequential(*[ResBlock(half) for _ in range(num_res)])
         self.conv2 = ConvBlock(half, half, kernel_size=1, stride=1, padding=0)
-        self.conv3 = ConvBlock(half, half, kernel_size=1, stride=1, padding=0)
+        self.conv3 = ConvBlock(out_ch, half, kernel_size=1, stride=1, padding=0)
         self.conv_out = ConvBlock(out_ch, out_ch, kernel_size=1, stride=1, padding=0)
 
     def forward(self, x):
@@ -88,14 +88,14 @@ class TinyDetector(nn.Module):
         self.upsample1 = nn.Upsample(scale_factor=2, mode="nearest")
         self.neck_conv2 = ConvBlock(128, 128, 1, 1, 0)
         self.neck_fuse1_conv = ConvBlock(128 + 128, 128, 1, 1, 0)
-        self.neck_fuse1 = ConvBlock(128, 64, 3, 1, 1)
+        self.neck_fuse1 = ConvBlock(128, 128, 3, 1, 1)
 
-        self.neck_conv3 = ConvBlock(64, 32, 1, 1, 0)
+        self.neck_conv3 = ConvBlock(128, 64, 1, 1, 0)
         self.upsample2 = nn.Upsample(scale_factor=2, mode="nearest")
-        self.neck_fuse2_conv = ConvBlock(32 + 64, 64, 1, 1, 0)
-        self.neck_fuse2 = ConvBlock(64, 32, 3, 1, 1)
+        self.neck_fuse2_conv = ConvBlock(64 + 64, 64, 1, 1, 0)
+        self.neck_fuse2 = ConvBlock(64, 64, 3, 1, 1)
 
-        self.head_small = nn.Conv2d(32, self.num_anchors * self.bbox_attrs, 1)
+        self.head_small = nn.Conv2d(64, self.num_anchors * self.bbox_attrs, 1)
         self.head_medium = nn.Conv2d(128, self.num_anchors * self.bbox_attrs, 1)
         self.head_large = nn.Conv2d(256, self.num_anchors * self.bbox_attrs, 1)
 
@@ -107,9 +107,18 @@ class TinyDetector(nn.Module):
                 nn.init.kaiming_normal_(
                     m.weight, mode="fan_out", nonlinearity="leaky_relu"
                 )
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
             elif isinstance(m, nn.BatchNorm2d):
                 nn.init.constant_(m.weight, 1)
                 nn.init.constant_(m.bias, 0)
+
+        prior_prob = 0.01
+        obj_bias_val = -np.log((1 - prior_prob) / prior_prob)
+        for head in [self.head_small, self.head_medium, self.head_large]:
+            for a in range(self.num_anchors):
+                idx = a * self.bbox_attrs + 4
+                head.bias.data[idx] = obj_bias_val
 
     def forward(self, x):
         c1 = self.backbone_csp1(x)
@@ -177,8 +186,7 @@ class CustomDetector(nn.Module):
             grid = torch.stack([grid_x, grid_y], dim=-1)
             grid = grid.unsqueeze(0).unsqueeze(0).expand(bs, na, ny, nx, 2)
 
-            anchor_wh = anchor.unsqueeze(0).unsqueeze(0).unsqueeze(0)
-            anchor_wh = anchor_wh.expand(bs, na, ny, nx, 2)
+            anchor_wh = anchor.view(1, na, 1, 1, 2).expand(bs, na, ny, nx, 2)
 
             xy = out[..., 0:2].sigmoid() * 2.0 - 0.5
             wh = (out[..., 2:4].exp()) * anchor_wh
@@ -191,23 +199,16 @@ class CustomDetector(nn.Module):
             obj_conf = out[..., 4:5].sigmoid()
             cls_conf = out[..., 5:].sigmoid()
 
-            x1 = cx - bw / 2
-            y1 = cy - bh / 2
-            x2 = cx + bw / 2
-            y2 = cy + bh / 2
+            x1 = (cx - bw / 2).unsqueeze(-1)
+            y1 = (cy - bh / 2).unsqueeze(-1)
+            x2 = (cx + bw / 2).unsqueeze(-1)
+            y2 = (cy + bh / 2).unsqueeze(-1)
 
             scores = obj_conf * cls_conf
             max_scores, max_cls = scores.max(dim=-1, keepdim=True)
 
             pred = torch.cat(
-                [
-                    x1.unsqueeze(-1),
-                    y1.unsqueeze(-1),
-                    x2.unsqueeze(-1),
-                    y2.unsqueeze(-1),
-                    max_scores.unsqueeze(-1),
-                    max_cls.unsqueeze(-1).float(),
-                ],
+                [x1, y1, x2, y2, max_scores, max_cls.float()],
                 dim=-1,
             )
 
@@ -223,8 +224,14 @@ class CustomDetector(nn.Module):
             mask = p[:, 4] > conf_thresh
             filtered = p[mask]
             if filtered.shape[0] > 0:
+                if filtered.shape[0] > 100:
+                    topk_scores, topk_idx = filtered[:, 4].topk(100)
+                    filtered = filtered[topk_idx]
                 keep = self._nms(filtered, iou_thresh=0.45)
-                results.append(filtered[keep])
+                filtered = filtered[keep]
+                if filtered.shape[0] > 50:
+                    filtered = filtered[:50]
+                results.append(filtered)
             else:
                 results.append(torch.zeros((0, 6), device=out.device))
 
